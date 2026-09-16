@@ -1,17 +1,6 @@
 use super::*;
 
 impl Workspace {
-    pub fn active_tab_display_name_from(
-        &self,
-        terminals: &HashMap<TerminalId, TerminalState>,
-    ) -> Option<String> {
-        if self.active_tab()?.custom_name.is_some() {
-            self.active_tab_display_name()
-        } else {
-            self.tab_display_name_from(self.active_tab, terminals)
-        }
-    }
-
     pub fn tab_display_name_from(
         &self,
         tab_idx: usize,

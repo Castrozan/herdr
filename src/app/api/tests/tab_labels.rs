@@ -16,6 +16,7 @@ fn clearing_tab_name_restores_the_single_pane_terminal_title() {
     );
     app.state.workspaces = vec![Workspace::test_new("tabs")];
     app.state.ensure_test_terminals();
+    app.configure_window_title("{tab}");
     let tab_id = app.public_tab_id(0, 0).unwrap();
     let pane_id = app.state.workspaces[0].tabs[0].root_pane;
     let terminal_id = app.state.workspaces[0]
@@ -34,6 +35,7 @@ fn clearing_tab_name_restores_the_single_pane_terminal_title() {
             label: "mine".into(),
         },
     );
+    assert_eq!(app.window_title_for(0, 0).as_deref(), Some("mine"));
 
     let response = app.handle_tab_rename(
         "clear".into(),
@@ -49,6 +51,12 @@ fn clearing_tab_name_restores_the_single_pane_terminal_title() {
     };
     assert_eq!(tab.label, "terminal task");
     assert!(app.state.workspaces[0].tabs[0].is_auto_named());
+    assert_eq!(app.window_title_for(0, 0).as_deref(), Some("terminal task"));
+    app.state.workspaces.push(Workspace::test_new("other"));
+    app.state.active = Some(1);
+    app.state.ensure_test_terminals();
+    assert_eq!(app.window_title_for(0, 0).as_deref(), Some("terminal task"));
+    assert_eq!(app.window_title().as_deref(), Some("1"));
     assert!(event_hub.events_after(0).iter().any(|(_, event)| matches!(
         &event.data,
         EventData::TabRenamed { label, .. } if label == "terminal task"
