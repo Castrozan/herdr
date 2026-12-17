@@ -1423,6 +1423,7 @@ mod tests {
     use crate::detect::{Agent, AgentState};
 
     mod lifecycle;
+    mod tab_labels;
     #[cfg(unix)]
     fn init_repo(path: &std::path::Path) {
         let status = std::process::Command::new("git")
