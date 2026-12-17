@@ -1323,6 +1323,8 @@ pub(crate) fn parse_key_combo(s: &str) -> Option<KeyCombo> {
         "right" => KeyCode::Right,
         "up" => KeyCode::Up,
         "down" => KeyCode::Down,
+        "pageup" | "page_up" => KeyCode::PageUp,
+        "pagedown" | "page_down" => KeyCode::PageDown,
         "minus" => KeyCode::Char('-'),
         "comma" => KeyCode::Char(','),
         "period" => KeyCode::Char('.'),
@@ -1923,6 +1925,22 @@ close_tab = "X"
             parse_key_combo("ctrl + alt ++"),
             parse_key_combo("ctrl+alt+plus")
         );
+    }
+
+    #[test]
+    fn page_keys_parse_with_modifiers() {
+        assert_eq!(
+            parse_key_combo("ctrl+pageup"),
+            Some((KeyCode::PageUp, KeyModifiers::CONTROL))
+        );
+        assert_eq!(
+            parse_key_combo("ctrl+shift+page_down"),
+            Some((
+                KeyCode::PageDown,
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            ))
+        );
+        assert!(parse_binding_string("prefix+pagedown").is_some());
     }
 
     #[test]
