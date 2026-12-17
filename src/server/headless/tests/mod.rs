@@ -5878,6 +5878,58 @@ fn client_plain_page_keys_scroll_shell_transcript_by_pane_height() {
 }
 
 #[test]
+fn client_shift_page_keys_scroll_host_history_or_forward_to_the_application() {
+    use crate::protocol::{ClientKeyCode, ClientKeyKind};
+    use crossterm::event::KeyModifiers;
+
+    with_terminal_attach_runtime(b"", 0, |runtime, input_rx| {
+        for (key, kind, expected_offset) in [
+            (ClientKeyCode::PageUp, ClientKeyKind::Press, 1),
+            (ClientKeyCode::PageUp, ClientKeyKind::Repeat, 2),
+            (ClientKeyCode::PageUp, ClientKeyKind::Release, 2),
+            (ClientKeyCode::PageDown, ClientKeyKind::Press, 1),
+            (ClientKeyCode::PageDown, ClientKeyKind::Repeat, 0),
+            (ClientKeyCode::PageDown, ClientKeyKind::Release, 0),
+        ] {
+            apply_client_pane_input_events(
+                runtime,
+                &[client_page_key(key, KeyModifiers::SHIFT, kind)],
+            )
+            .expect("shifted pane page key");
+            assert_eq!(
+                runtime
+                    .scroll_metrics()
+                    .expect("scroll metrics")
+                    .offset_from_bottom,
+                expected_offset
+            );
+        }
+        assert!(input_rx.try_recv().is_err());
+    });
+
+    with_terminal_attach_runtime(b"\x1b[?1049h", 0, |runtime, input_rx| {
+        for (key, expected_bytes) in [
+            (ClientKeyCode::PageUp, b"\x1b[5;2~"),
+            (ClientKeyCode::PageDown, b"\x1b[6;2~"),
+        ] {
+            apply_client_pane_input_events(
+                runtime,
+                &[client_page_key(
+                    key,
+                    KeyModifiers::SHIFT,
+                    ClientKeyKind::Press,
+                )],
+            )
+            .expect("shifted application page key");
+            assert_eq!(
+                input_rx.try_recv().expect("forwarded page key"),
+                Bytes::from_static(expected_bytes)
+            );
+        }
+    });
+}
+
+#[test]
 fn client_page_keys_forward_when_modified_or_owned_by_application() {
     with_terminal_attach_runtime(b"", 0, |runtime, input_rx| {
         apply_client_pane_input_events(

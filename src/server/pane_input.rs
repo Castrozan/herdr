@@ -304,15 +304,20 @@ pub(super) fn apply_client_terminal_input_events(
         match event.to_raw_input_event() {
             crate::raw_input::RawInputEvent::Key(key) => {
                 let key_event = key.as_key_event();
+                let modifiers = key_event.modifiers;
                 if host_page_keys
                     && matches!(key_event.code, KeyCode::PageUp | KeyCode::PageDown)
-                    && key_event.modifiers.is_empty()
+                    && (modifiers.is_empty() || modifiers == KeyModifiers::SHIFT)
                     && runtime.plain_page_keys_use_host_scrollback() == Some(true)
                 {
                     match key_event.kind {
                         KeyEventKind::Release => continue,
                         KeyEventKind::Press | KeyEventKind::Repeat => {
-                            let lines = runtime.current_size().0.max(1) as usize;
+                            let lines = if modifiers == KeyModifiers::SHIFT {
+                                1
+                            } else {
+                                runtime.current_size().0.max(1) as usize
+                            };
                             if key_event.code == KeyCode::PageUp {
                                 runtime.scroll_up(lines);
                             } else {
