@@ -191,24 +191,16 @@ impl ClientShellState {
     }
 
     pub(super) fn open_navigator_overlay(&mut self) {
-        let expanded_workspaces = if self.config.navigator_collapse_workspaces {
-            HashSet::new()
-        } else {
-            super::aggregate_navigation::cached_endpoint_snapshots(&self.endpoints)
-                .flat_map(|endpoint| {
-                    endpoint.snapshot.workspaces.iter().map(move |workspace| {
-                        (endpoint.endpoint_id.clone(), workspace.workspace_id.clone())
-                    })
-                })
-                .collect()
-        };
         let mut navigator = ClientNavigatorOverlay {
             query: TextEditor::default(),
             search_focused: false,
             selected: None,
             scroll: 0,
             filter: None,
-            expanded_workspaces,
+            workspace_disclosure: ClientNavigatorWorkspaceDisclosure {
+                start_collapsed: self.config.navigator_collapse_workspaces,
+                toggled: HashSet::new(),
+            },
         };
         let rows =
             render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, &navigator);
@@ -307,13 +299,12 @@ impl ClientShellState {
         else {
             return;
         };
-        let workspace_key = (endpoint_id, workspace_id);
-        if !navigator.expanded_workspaces.remove(&workspace_key) {
-            navigator.expanded_workspaces.insert(workspace_key.clone());
-        }
+        navigator
+            .workspace_disclosure
+            .toggle((endpoint_id.clone(), workspace_id.clone()));
         navigator.selected = Some(ClientNavigatorTarget::Workspace {
-            endpoint_id: workspace_key.0,
-            workspace_id: workspace_key.1,
+            endpoint_id,
+            workspace_id,
         });
     }
 

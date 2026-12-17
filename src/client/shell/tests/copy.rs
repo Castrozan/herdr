@@ -714,7 +714,6 @@ fn navigator_collapse_workspaces_option_starts_at_workspace_rows() {
     else {
         panic!("expected navigator");
     };
-    assert!(navigator.expanded_workspaces.is_empty());
     let rows =
         render::client_navigator_rows(&state.endpoints, &state.active_endpoint_id, navigator);
     assert!(rows
@@ -1427,6 +1426,43 @@ fn collapsed_navigator_toggles_workspaces_and_jumps_between_workspace_rows() {
         navigator(&state),
         vec![workspace(&first_workspace_id), workspace("ws_second")]
     );
+}
+
+#[test]
+fn expanded_navigator_shows_panes_of_workspaces_created_after_it_opened() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_navigator_overlay();
+    let mut projected = snapshot();
+    let mut later = projected.workspaces[0].clone();
+    later.workspace_id = "ws_later".into();
+    later.active_tab_id = "tab_later".into();
+    later.focused = false;
+    let mut tab = projected.tabs[0].clone();
+    tab.workspace_id = later.workspace_id.clone();
+    tab.tab_id = later.active_tab_id.clone();
+    tab.focused = false;
+    let mut pane = projected.panes[0].clone();
+    pane.pane_id = "pane_later".into();
+    pane.workspace_id = later.workspace_id.clone();
+    pane.tab_id = tab.tab_id.clone();
+    pane.focused = false;
+    projected.workspaces.push(later);
+    projected.tabs.push(tab);
+    projected.panes.push(pane);
+    state.set_snapshot(Box::new(projected));
+
+    let Some(ClientShellOverlay::Navigator(navigator)) = &state.overlay else {
+        panic!("navigator");
+    };
+    let rows =
+        render::client_navigator_rows(&state.endpoints, &state.active_endpoint_id, navigator);
+    assert!(rows.iter().any(|row| row.target
+        == ClientNavigatorTarget::Pane {
+            endpoint_id: ClientEndpointId::Local,
+            pane_id: "pane_later".into(),
+        }));
 }
 
 #[test]

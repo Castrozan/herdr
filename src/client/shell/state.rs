@@ -373,7 +373,28 @@ pub(super) struct ClientNavigatorOverlay {
     pub(super) selected: Option<ClientNavigatorTarget>,
     pub(super) scroll: usize,
     pub(super) filter: Option<ClientNavigatorFilter>,
-    pub(super) expanded_workspaces: HashSet<(ClientEndpointId, String)>,
+    pub(super) workspace_disclosure: ClientNavigatorWorkspaceDisclosure,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ClientNavigatorWorkspaceDisclosure {
+    pub(super) start_collapsed: bool,
+    pub(super) toggled: HashSet<(ClientEndpointId, String)>,
+}
+
+impl ClientNavigatorWorkspaceDisclosure {
+    fn expanded(&self, endpoint_id: &ClientEndpointId, workspace_id: &str) -> bool {
+        let toggled = self
+            .toggled
+            .contains(&(endpoint_id.clone(), workspace_id.to_owned()));
+        self.start_collapsed == toggled
+    }
+
+    pub(super) fn toggle(&mut self, workspace_key: (ClientEndpointId, String)) {
+        if !self.toggled.remove(&workspace_key) {
+            self.toggled.insert(workspace_key);
+        }
+    }
 }
 
 impl ClientNavigatorOverlay {
@@ -385,8 +406,8 @@ impl ClientNavigatorOverlay {
         self.filter.is_some()
             || !self.query.trim().is_empty()
             || self
-                .expanded_workspaces
-                .contains(&(endpoint_id.clone(), workspace_id.to_owned()))
+                .workspace_disclosure
+                .expanded(endpoint_id, workspace_id)
     }
 }
 
