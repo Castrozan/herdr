@@ -236,6 +236,87 @@ impl ClientShellState {
         navigator.selected = Some(rows[next].target.clone());
     }
 
+    pub(super) fn scroll_navigator_to(&mut self, scroll: usize, viewport_rows: usize) {
+        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+            return;
+        };
+        let rows =
+            render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, navigator);
+        let viewport_rows = viewport_rows.max(1);
+        navigator.scroll = scroll.min(rows.len().saturating_sub(viewport_rows));
+        let selected =
+            super::aggregate_navigation::navigator_selected_index(&rows, navigator).unwrap_or(0);
+        // Keep the selection in the dragged viewport so rendering does not snap back to it.
+        let selected = selected.clamp(navigator.scroll, navigator.scroll + viewport_rows - 1);
+        navigator.selected = rows.get(selected).map(|row| row.target.clone());
+    }
+
+    fn move_navigator_workspace(&mut self, forward: bool) {
+        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+            return;
+        };
+        let rows =
+            render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, navigator);
+        let Some(selected) =
+            super::aggregate_navigation::navigator_selected_index(&rows, navigator)
+        else {
+            return;
+        };
+        let section = rows[..=selected]
+            .iter()
+            .rposition(|row| !matches!(row.target, ClientNavigatorTarget::Pane { .. }))
+            .unwrap_or(selected);
+        let workspace_destination = |index: usize| {
+            let ClientNavigatorTarget::Workspace {
+                endpoint_id,
+                workspace_id,
+            } = &rows[index].target
+            else {
+                return None;
+            };
+            match rows.get(index + 1) {
+                Some(next) if matches!(next.target, ClientNavigatorTarget::Pane { .. }) => {
+                    Some(next.target.clone())
+                }
+                _ if !navigator.shows_workspace_panes(endpoint_id, workspace_id) => {
+                    Some(rows[index].target.clone())
+                }
+                _ => None,
+            }
+        };
+        let destination = if forward {
+            (section + 1..rows.len()).find_map(workspace_destination)
+        } else {
+            (0..section).rev().find_map(workspace_destination)
+        };
+        if let Some(target) = destination {
+            navigator.selected = Some(target);
+        }
+    }
+
+    pub(super) fn toggle_selected_navigator_workspace(&mut self) {
+        let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() else {
+            return;
+        };
+        let rows =
+            render::client_navigator_rows(&self.endpoints, &self.active_endpoint_id, navigator);
+        let Some(ClientNavigatorTarget::Workspace {
+            endpoint_id,
+            workspace_id,
+        }) = super::aggregate_navigation::selected_navigator_target(&rows, navigator)
+        else {
+            return;
+        };
+        let workspace_key = (endpoint_id, workspace_id);
+        if !navigator.expanded_workspaces.remove(&workspace_key) {
+            navigator.expanded_workspaces.insert(workspace_key.clone());
+        }
+        navigator.selected = Some(ClientNavigatorTarget::Workspace {
+            endpoint_id: workspace_key.0,
+            workspace_id: workspace_key.1,
+        });
+    }
+
     pub(super) fn accept_navigator_selection(&mut self, outcome: &mut ClientShellInput) {
         let target = self.overlay.as_ref().and_then(|overlay| match overlay {
             ClientShellOverlay::Navigator(navigator) => {
@@ -263,12 +344,6 @@ impl ClientShellState {
                 ClientEndpointFocusTarget::Workspace(workspace_id),
                 outcome,
             ),
-            ClientNavigatorTarget::Tab {
-                endpoint_id,
-                tab_id,
-            } => {
-                self.focus_or_activate(endpoint_id, ClientEndpointFocusTarget::Tab(tab_id), outcome)
-            }
             ClientNavigatorTarget::Pane {
                 endpoint_id,
                 pane_id,
@@ -282,37 +357,6 @@ impl ClientShellState {
             self.overlay = None;
         }
         outcome.repaint = true;
-    }
-
-    pub(super) fn toggle_selected_navigator_workspace(&mut self) {
-        let workspace_key = self.overlay.as_ref().and_then(|overlay| match overlay {
-            ClientShellOverlay::Navigator(navigator) => {
-                let rows = render::client_navigator_rows(
-                    &self.endpoints,
-                    &self.active_endpoint_id,
-                    navigator,
-                );
-                super::aggregate_navigation::selected_navigator_target(&rows, navigator).and_then(
-                    |target| match target {
-                        ClientNavigatorTarget::Workspace {
-                            endpoint_id,
-                            workspace_id,
-                        } => Some((endpoint_id, workspace_id)),
-                        _ => None,
-                    },
-                )
-            }
-            _ => None,
-        });
-        if let (Some(workspace_key), Some(ClientShellOverlay::Navigator(navigator))) =
-            (workspace_key, self.overlay.as_mut())
-        {
-            if !navigator.expanded_workspaces.remove(&workspace_key) {
-                navigator.expanded_workspaces.insert(workspace_key);
-            }
-            navigator.selected = None;
-            navigator.scroll = 0;
-        }
     }
 
     pub(super) fn workspace_action_id(&self) -> Option<String> {
@@ -679,6 +723,16 @@ impl ClientShellState {
                 }
                 return;
             }
+            if matches!(code, KeyCode::Left | KeyCode::Right) && modifiers.is_empty() {
+                self.move_navigator_workspace(code == KeyCode::Right);
+                outcome.repaint = true;
+                return;
+            }
+            if code == KeyCode::Char(' ') && modifiers.is_empty() {
+                self.toggle_selected_navigator_workspace();
+                outcome.repaint = true;
+                return;
+            }
             if code == KeyCode::Backspace && modifiers.is_empty() {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                     if navigator.filter.take().is_some() {
@@ -713,7 +767,14 @@ impl ClientShellState {
                 outcome.repaint = true;
                 return;
             }
-            if code == KeyCode::Char('/') && modifiers.is_empty() {
+            // Match the typed character so layouts where `/` needs Shift work
+            // when the host reports it as a shifted key (report-all panes).
+            // A shifted key needs the host's text or shifted alternate: bare
+            // `CSI 47;2u` is Shift+/, which is not `/` on most layouts.
+            let shifted_without_evidence = key.modifiers.contains(KeyModifiers::SHIFT)
+                && key.generated_text.is_none()
+                && key.shifted_codepoint.is_none();
+            if !shifted_without_evidence && crate::input::keybind_help_text_char(key) == Some('/') {
                 if let Some(ClientShellOverlay::Navigator(navigator)) = self.overlay.as_mut() {
                     navigator.search_focused = true;
                     navigator.filter = None;
@@ -762,11 +823,6 @@ impl ClientShellState {
                     navigator.filter = None;
                     navigator.selected = None;
                 }
-                outcome.repaint = true;
-                return;
-            }
-            if code == KeyCode::Char(' ') && modifiers.is_empty() {
-                self.toggle_selected_navigator_workspace();
                 outcome.repaint = true;
                 return;
             }
@@ -877,19 +933,7 @@ impl ClientShellState {
 
         if matches!(self.overlay, Some(ClientShellOverlay::ConfirmClose(_))) {
             if key.code == KeyCode::Enter {
-                let Some(ClientShellOverlay::ConfirmClose(confirm)) = self.overlay.take() else {
-                    return;
-                };
-                self.push_endpoint_method(
-                    crate::api::schema::Method::WorkspaceClose(
-                        crate::api::schema::WorkspaceCloseParams {
-                            workspace_id: confirm.workspace_id,
-                            close_group: true,
-                        },
-                    ),
-                    outcome,
-                );
-                outcome.repaint = true;
+                self.accept_close_confirmation(outcome);
             } else if key.code == KeyCode::Esc {
                 self.overlay = None;
                 self.mode = ClientShellMode::Navigate;
@@ -999,21 +1043,162 @@ impl ClientShellState {
         outcome.repaint = true;
     }
 
-    pub(super) fn open_confirm_close_overlay(&mut self, workspace_id: String) {
-        let Some(snapshot) = self.snapshot.as_deref() else {
+    pub(super) fn request_workspace_close(
+        &mut self,
+        workspace_id: String,
+        close_group: Option<bool>,
+        outcome: &mut ClientShellInput,
+    ) {
+        if self.config.confirm_close {
+            self.open_close_confirmation(workspace_id, None, close_group);
             return;
+        }
+        let close_group = close_group.unwrap_or_else(|| {
+            self.snapshot.as_deref().is_some_and(|snapshot| {
+                snapshot.workspaces.iter().any(|workspace| {
+                    workspace.workspace_id == workspace_id
+                        && super::sidebar::workspace_close_is_group(snapshot, workspace)
+                })
+            })
+        });
+        self.push_endpoint_method(
+            crate::api::schema::Method::WorkspaceClose(crate::api::schema::WorkspaceCloseParams {
+                workspace_id,
+                close_group,
+            }),
+            outcome,
+        );
+    }
+
+    pub(super) fn request_pane_close(&mut self, pane_id: String, outcome: &mut ClientShellInput) {
+        let target = self.snapshot.as_deref().and_then(|snapshot| {
+            let pane = snapshot.panes.iter().find(|pane| pane.pane_id == pane_id)?;
+            let tab = snapshot
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == pane.tab_id && tab.workspace_id == pane.workspace_id)?;
+            (self.config.confirm_close
+                && !snapshot
+                    .panes
+                    .iter()
+                    .any(|other| other.tab_id == tab.tab_id && other.pane_id != pane_id)
+                && !snapshot.tabs.iter().any(|other| {
+                    other.workspace_id == tab.workspace_id && other.tab_id != tab.tab_id
+                }))
+            .then(|| (tab.workspace_id.clone(), tab.tab_id.clone()))
+        });
+        if let Some((workspace_id, tab_id)) = target {
+            if self.open_close_confirmation(workspace_id, Some(tab_id), None) {
+                if let Some(ClientShellOverlay::ConfirmClose(confirm)) = self.overlay.as_mut() {
+                    if let Some(target) = confirm.tab_target.as_mut() {
+                        target.pane_id = Some(pane_id);
+                    }
+                }
+                outcome.repaint = true;
+                return;
+            }
+        }
+        self.push_endpoint_method(
+            crate::api::schema::Method::PaneClose(crate::api::schema::PaneTarget { pane_id }),
+            outcome,
+        );
+    }
+
+    pub(super) fn request_tab_close(&mut self, tab_id: String, outcome: &mut ClientShellInput) {
+        let workspace_id = self.snapshot.as_deref().and_then(|snapshot| {
+            let target = snapshot.tabs.iter().find(|tab| tab.tab_id == tab_id)?;
+            (self.config.confirm_close
+                && !snapshot
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.workspace_id == target.workspace_id && tab.tab_id != tab_id))
+            .then(|| target.workspace_id.clone())
+        });
+        if let Some(workspace_id) = workspace_id {
+            if self.open_close_confirmation(workspace_id, Some(tab_id.clone()), None) {
+                outcome.repaint = true;
+                return;
+            }
+        }
+        self.push_endpoint_method(
+            crate::api::schema::Method::TabClose(crate::api::schema::TabTarget { tab_id }),
+            outcome,
+        );
+    }
+
+    pub(super) fn accept_close_confirmation(&mut self, outcome: &mut ClientShellInput) {
+        let Some(ClientShellOverlay::ConfirmClose(confirm)) = self.overlay.take() else {
+            return;
+        };
+        outcome.repaint = true;
+        let method = if let Some(target) = confirm.tab_target {
+            if target.workspace.endpoint_id != self.active_endpoint_id
+                || !self.navigation_target_valid(&target.workspace)
+                || !self.snapshot.as_deref().is_some_and(|snapshot| {
+                    snapshot.tabs.iter().any(|tab| {
+                        tab.tab_id == target.tab_id
+                            && tab.workspace_id == target.workspace.workspace_id
+                    })
+                })
+                || target.pane_id.as_ref().is_some_and(|pane_id| {
+                    !self.snapshot.as_deref().is_some_and(|snapshot| {
+                        snapshot.panes.iter().any(|pane| {
+                            pane.pane_id == *pane_id
+                                && pane.tab_id == target.tab_id
+                                && pane.workspace_id == target.workspace.workspace_id
+                        })
+                    })
+                })
+            {
+                self.receive_endpoint_unavailable(
+                    "Close target changed; try closing it again".into(),
+                );
+                return;
+            }
+            if let Some(pane_id) = target.pane_id {
+                crate::api::schema::Method::PaneClose(crate::api::schema::PaneTarget { pane_id })
+            } else {
+                crate::api::schema::Method::TabClose(crate::api::schema::TabTarget {
+                    tab_id: target.tab_id,
+                })
+            }
+        } else {
+            crate::api::schema::Method::WorkspaceClose(crate::api::schema::WorkspaceCloseParams {
+                workspace_id: confirm.workspace_id,
+                close_group: confirm.close_group,
+            })
+        };
+        self.push_endpoint_method(method, outcome);
+    }
+
+    pub(super) fn open_confirm_close_overlay(&mut self, workspace_id: String) {
+        self.open_close_confirmation(workspace_id, None, None);
+    }
+
+    fn open_close_confirmation(
+        &mut self,
+        workspace_id: String,
+        tab_id: Option<String>,
+        close_group: Option<bool>,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.as_deref() else {
+            return false;
         };
         let Some(workspace) = snapshot
             .workspaces
             .iter()
             .find(|workspace| workspace.workspace_id == workspace_id)
         else {
-            return;
+            return false;
         };
         let group_key = workspace
             .worktree
             .as_ref()
-            .filter(|worktree| !worktree.is_linked_worktree)
+            .filter(|_| {
+                close_group.unwrap_or_else(|| {
+                    super::sidebar::workspace_close_is_group(snapshot, workspace)
+                })
+            })
             .map(|worktree| worktree.key.as_str());
         let group = group_key
             .map(|key| {
@@ -1030,6 +1215,23 @@ impl ClientShellState {
             })
             .unwrap_or_else(|| vec![workspace]);
         let closes_group = group.len() > 1;
+        // Keep parent-group tab closes on the existing server confirmation path.
+        if tab_id.is_some() && closes_group {
+            return false;
+        }
+        let tab_target = if let Some(tab_id) = tab_id {
+            let Some(workspace) = self.navigation_target(&self.active_endpoint_id, &workspace_id)
+            else {
+                return false;
+            };
+            Some(ClientTabCloseConfirmation {
+                tab_id,
+                workspace,
+                pane_id: None,
+            })
+        } else {
+            None
+        };
         let pane_count = group
             .iter()
             .map(|member| {
@@ -1053,6 +1255,8 @@ impl ClientShellState {
         self.overlay = Some(ClientShellOverlay::ConfirmClose(
             ClientConfirmCloseOverlay {
                 workspace_id,
+                close_group: closes_group,
+                tab_target,
                 title: if closes_group {
                     "Close worktree group?".to_owned()
                 } else {
@@ -1061,5 +1265,6 @@ impl ClientShellState {
                 detail: format!("{} — {scope}", workspace.label),
             },
         ));
+        true
     }
 }
