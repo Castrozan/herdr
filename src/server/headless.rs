@@ -3123,6 +3123,7 @@ impl HeadlessServer {
             }
         }
         let _ = msg.respond_to.send(response);
+        self.app.shutdown_detached_terminal_runtimes();
 
         // Forward new toast state only when a client-local delivery mode is selected.
         // Herdr delivery renders the toast in-frame and must not ask clients to
@@ -3375,6 +3376,7 @@ impl HeadlessServer {
                 .app
                 .start_pending_agent_resumes(now, self.app.pending_agent_resume_due(now));
         }
+        changed |= self.app.deliver_pending_agent_continuations(now);
         changed
     }
 }
